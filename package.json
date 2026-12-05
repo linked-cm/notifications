@@ -1,0 +1,90 @@
+{
+  "name": "@linked.cm/notifications",
+  "version": "0.1.0",
+  "description": "Portable Linked notification delivery contracts and channel adapters",
+  "type": "module",
+  "license": "MIT",
+  "linked": {
+    "kind": "assets"
+  },
+  "main": "./lib/esm/index.js",
+  "types": "./lib/esm/index.d.ts",
+  "files": [
+    "lib",
+    "src"
+  ],
+  "sideEffects": [
+    "./src/package.ts",
+    "./lib/esm/package.js",
+    "./src/models.ts",
+    "./lib/esm/models.js",
+    "./src/shapes/*.ts",
+    "./lib/esm/shapes/*.js"
+  ],
+  "exports": {
+    ".": {
+      "types": "./lib/esm/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./lib/esm/index.js"
+    },
+    "./backend": {
+      "types": "./lib/esm/backend.d.ts",
+      "development": "./src/backend.ts",
+      "import": "./lib/esm/backend.js"
+    },
+    "./package": {
+      "types": "./lib/esm/package.d.ts",
+      "development": "./src/package.ts",
+      "import": "./lib/esm/package.js"
+    },
+    "./models": {
+      "types": "./lib/esm/models.d.ts",
+      "development": "./src/models.ts",
+      "import": "./lib/esm/models.js"
+    },
+    "./backend/models": {
+      "types": "./lib/esm/backend/models.d.ts",
+      "development": "./src/backend/models.ts",
+      "import": "./lib/esm/backend/models.js"
+    },
+    "./runtime": {
+      "types": "./lib/esm/runtime.d.ts",
+      "development": "./src/runtime.ts",
+      "import": "./lib/esm/runtime.js"
+    },
+    "./channels": {
+      "types": "./lib/esm/channels.d.ts",
+      "development": "./src/channels.ts",
+      "import": "./lib/esm/channels.js"
+    }
+  },
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "packageManager": "npm@11.19.1",
+  "scripts": {
+    "test": "vitest run --config vitest.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "test:graph-proof": "node scripts/pending-is-proof.mjs graph",
+    "test:runtime-proof": "node scripts/pending-is-proof.mjs runtime",
+    "test:channels-proof": "node scripts/pending-is-proof.mjs channels",
+    "check:closure": "node scripts/execution-closure.mjs src"
+  },
+  "devDependencies": {
+    "@_linked/fuseki": "4.0.0",
+    "@_linked/core": "3.0.0",
+    "@types/node": "24.19.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.9",
+    "@linked.cm/notifications-ont": "0.1.0"
+  },
+  "peerDependencies": {
+    "@_linked/core": "^3.0.0",
+    "@linked.cm/notifications-ont": "^0.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/linked-cm/notifications.git"
+  }
+}
