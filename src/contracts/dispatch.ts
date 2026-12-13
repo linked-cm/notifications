@@ -71,6 +71,8 @@ export interface DeliveryHistoryPort {
   find(ctx: RuntimeContext, receipt: DeliveryAttemptLookup): Promise<readonly DeliveryRecord[]>;
   begin(ctx: RuntimeContext, attempt: DeliveryAttemptStart): Promise<DeliveryRecord>;
   observe(ctx: RuntimeContext, attemptId: string, observation: DeliveryObservation): Promise<void>;
+  /** Record a known pre-handoff failure only if the same attempt has no contrary provider evidence. */
+  observeNoSend?(ctx: RuntimeContext, attempt: DeliveryAttemptStart, observedAt: string): Promise<boolean>;
 }
 
 export interface DeliverySuppression {

@@ -85,6 +85,64 @@ describe('actual last pre-send boundary',()=>{
       provider:()=>({kind:'fixture',accountId:'provider-a'}),attemptId:()=> 'attempt-a',operationId:()=> 'operation-a',clock:()=>new Date(now),deliver:async()=>{throw new Error('request response lost');}});
     expect(await dispatcher.dispatch(ctx,{...f.input,expiresAt:'2026-11-06T11:00:00Z'})).toMatchObject({outcome:'uncertain'});
   });
+  it.each(['combined', 'separate', 'combined with unavailable history'] as const)(
+    '%s projection failure after attempt creation can retry only with the original dispatcher',
+    async mode => {
+      const history = new FixtureHistory();
+      const interrupted = new Error('Synthetic graph read interrupted');
+      const unavailableHistory = new Error('Synthetic graph write interrupted');
+      const clock = () => new Date(now);
+      const destination: Destination = {
+        id: 'dest-a', applicationId: ctx.applicationId, personId: 'person-a', channel: 'email',
+        privateReference: 'opaque', enabled: true, permission: 'granted', locale: 'en',
+      };
+      const input: DeliveryInput = {
+        scope: ctx, source: {kind: 'call', id: 'call-a'}, eventId: 'reminder', recipientId: destination.personId,
+        channel: 'email', sourceRevision: 'r1', dueAt: now, expiresAt: '2026-11-06T11:00:00Z',
+        template: {key: 'call', version: '1', data: {}},
+      };
+      let operation = 0;
+      let reads = 0;
+      const project = async (value: DeliveryInput) => {
+        if (++reads === 2) throw interrupted;
+        return {input: value, destination};
+      };
+      const deliver = vi.fn(async () => ({
+        state: 'accepted' as const, acceptedAt: now, providerMessageId: 'fixture-receipt',
+      }));
+      const options: ConstructorParameters<typeof SimpleNotificationDispatcher>[0] = {
+        scope: ctx, enabled: true, history, authorize: async () => {},
+        current: async (_ctx, value) => mode === 'separate' ? (await project(value)).input : value,
+        resolveDestination: async () => destination,
+        ...(mode !== 'separate' ? {currentAndDestination: (_ctx, value) => project(value)} : {}),
+        provider: () => ({kind: 'fixture', accountId: 'provider-a'}),
+        attemptId: (_ctx, id) => 'attempt-' + id,
+        operationId: () => String(++operation),
+        clock,
+        deliver: async (_ctx, request) => {
+          await request.beforeSend();
+          return deliver();
+        },
+      };
+      if (mode === 'combined with unavailable history') vi.spyOn(history, 'observe').mockRejectedValueOnce(unavailableHistory);
+      const owner = new SimpleNotificationDispatcher(options);
+      const first = owner.dispatch(ctx, input);
+      if (mode === 'combined with unavailable history') {
+        await expect(first).rejects.toMatchObject({errors: [interrupted, unavailableHistory]});
+      } else {
+        await expect(first).rejects.toBe(interrupted);
+      }
+      expect(deliver).not.toHaveBeenCalled();
+      expect([...history.state.attempts.values()].map(row => row.record.outcome))
+        .toEqual([mode === 'combined with unavailable history' ? 'attempting' : 'failed']);
+      await expect(new SimpleNotificationDispatcher(options).dispatch(ctx, input))
+        .resolves.toMatchObject({reason: 'already-recorded'});
+      const attempts = await Promise.all([owner.dispatch(ctx, input), owner.dispatch(ctx, input)]);
+      expect(attempts).toMatchObject([{outcome: 'accepted'}, {reason: 'already-recorded'}]);
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect([...history.state.attempts.values()].map(row => row.record.outcome)).toEqual(['failed', 'accepted']);
+    },
+  );
   it('pre-send source read failure remains visible and records no external effect',async()=>{
     const ready=deferred<void>(),release=deferred<void>(),history=new FixtureHistory(),http=vi.fn(async()=>({status:200,body:{message:'OK'}}));let failed=false;
     const destination={id:'dest-a',applicationId:ctx.applicationId,personId:'person-a',channel:'email',privateReference:'opaque',enabled:true,permission:'granted' as const,locale:'en'};
