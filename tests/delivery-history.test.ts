@@ -67,12 +67,29 @@ describe('minimal delivery history', () => {
     readQuery.mockResolvedValue({...row, providerReceiptId: 'observed-provider-receipt'});
     await expect(history.observeNoSend(ctx, attempt, instant)).resolves.toBe(false);
     expect(updateQuery).not.toHaveBeenCalled();
-    readQuery.mockResolvedValue(row);
+    readQuery.mockResolvedValueOnce(row).mockResolvedValueOnce({...row, state: 'failed'});
     await expect(history.observeNoSend(ctx, attempt, instant)).resolves.toBe(true);
     expect(updateQuery).toHaveBeenCalledOnce();
     readQuery.mockResolvedValue({...row, state: 'failed'});
     await expect(history.observeNoSend(ctx, attempt, instant)).resolves.toBe(true);
     expect(updateQuery).toHaveBeenCalledOnce();
+  });
+  it('requires graph readback before treating a resolved no-send update as persisted', async () => {
+    const row = stored(base.key);
+    const readQuery = vi.fn().mockResolvedValue(row);
+    const updateQuery = vi.fn(async () => ({}));
+    const history = new GraphDeliveryHistory(binding({readQuery, updateQuery}));
+    const {outcome: _outcome, ...attempt} = base;
+
+    await expect(history.observeNoSend(ctx, attempt, instant)).rejects.toThrow('no-send persistence unconfirmed');
+    expect(updateQuery).toHaveBeenCalledOnce();
+
+    readQuery.mockResolvedValueOnce(row).mockResolvedValueOnce({...row, state: 'accepted'});
+    await expect(history.observeNoSend(ctx, attempt, instant)).resolves.toBe(false);
+
+    readQuery.mockResolvedValueOnce(row).mockResolvedValueOnce({...row, state: 'failed'});
+    await expect(history.observeNoSend(ctx, attempt, instant)).resolves.toBe(true);
+    expect(updateQuery).toHaveBeenCalledTimes(3);
   });
   it('graph read/find refuse foreign authority before I/O and match both callback IDs in the actual query', async () => {
     const readQuery = vi.fn(async (_query: unknown) => []), authorize = vi.fn(async () => {});

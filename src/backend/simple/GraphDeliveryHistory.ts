@@ -151,15 +151,15 @@ export class GraphDeliveryHistory extends NotificationModelProvider implements D
     expectedNoSend?: DeliveryAttemptStart): Promise<boolean> {
     const ctx = snapshotNotificationContext(context);
     const snapshot = {...observation}; identifier(attemptId);
+    const retryable = (record: DeliveryRecord, expected: DeliveryAttemptStart) =>
+      !record.providerMessageId && (record.outcome === 'attempting' || record.outcome === 'failed') &&
+      Object.entries(expected).every(([field, value]) => record[field as keyof DeliveryAttemptStart] === value);
     await this.check(ctx, 'write');
     return this.coordinator().run(this.attemptMutationKey(ctx, attemptId), async () => {
       await this.check(ctx, 'write');
       const current = await this.one(ctx, attemptId);
       if (expectedNoSend) {
-        if (!current || current.providerMessageId || (current.outcome !== 'attempting' && current.outcome !== 'failed') ||
-            Object.entries(expectedNoSend).some(([field, value]) => current[field as keyof DeliveryAttemptStart] !== value)) {
-          return false;
-        }
+        if (!current || !retryable(current, expectedNoSend)) return false;
         if (current.outcome === 'failed') return true;
       }
       if (!current || current.attemptId !== attemptId) throw new Error('Delivery attempt unavailable');
@@ -169,12 +169,21 @@ export class GraphDeliveryHistory extends NotificationModelProvider implements D
         await DeliveryAttempt.update({state: next.outcome,
           ...(next.observedAt ? {receiptObservedAt: parseInstant(next.observedAt)} : {}),
           ...(next.providerMessageId ? {providerReceiptId: next.providerMessageId} : {}),
-        }).where(p => this.scope(p, ctx).and(p.equals({id: attemptId})).and(p.operationId.equals(current.operationId)))
+        }).where(p => {
+          const attempt = this.scope(p, ctx).and(p.equals({id: attemptId})).and(p.operationId.equals(current.operationId));
+          return expectedNoSend ? attempt.and(p.state.equals(current.outcome)) : attempt;
+        })
           .exec(this.binding.dataset);
       };
       const providerMessageId = next.providerMessageId;
       if (!providerMessageId) {
         await save();
+        if (expectedNoSend) {
+          // A resolved graph update may have matched no rows. Keep the in-process proof until the transition is confirmed.
+          const saved = await this.one(ctx, attemptId);
+          if (saved && !retryable(saved, expectedNoSend)) return false;
+          if (saved?.outcome !== 'failed') throw new Error('Delivery no-send persistence unconfirmed');
+        }
         return true;
       }
       // Other attempts can progress independently. Writers claiming the same
