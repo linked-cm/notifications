@@ -24,6 +24,16 @@ export class FixtureHistory implements DeliveryHistoryPort {
     const record: DeliveryRecord = {...clone(value), outcome: 'attempting'};
     this.state.attempts.set(value.attemptId, {scope: scope(ctx), record}); return clone(record);
   }
+  async observeNoSend(ctx: RuntimeContext, attempt: DeliveryAttemptStart, observedAt: string): Promise<boolean> {
+    const value = this.state.attempts.get(attempt.attemptId);
+    if (!value || value.scope !== scope(ctx) || value.record.providerMessageId ||
+        (value.record.outcome !== 'attempting' && value.record.outcome !== 'failed') ||
+        Object.entries(attempt).some(([field, expected]) => value.record[field as keyof DeliveryAttemptStart] !== expected)) return false;
+    if (value.record.outcome === 'attempting') {
+      await this.observe(ctx, attempt.attemptId, {outcome: 'failed', observedAt});
+    }
+    return true;
+  }
   async observe(ctx: RuntimeContext, id: string, observation: DeliveryObservation): Promise<void> {
     const value = this.state.attempts.get(id);
     if (!value || value.scope !== scope(ctx)) throw new Error('Fixture attempt unavailable');

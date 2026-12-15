@@ -136,12 +136,32 @@ export class GraphDeliveryHistory extends NotificationModelProvider implements D
     });
   }
   async observe(context: RuntimeContext, attemptId: string, observation: DeliveryObservation): Promise<void> {
+    await this.observeAttempt(context, attemptId, observation);
+  }
+
+  async observeNoSend(context: RuntimeContext, attempt: DeliveryAttemptStart, observedAt: string): Promise<boolean> {
+    const {key, attemptId, operationId, destinationId, sourceRevision, providerKind, providerAccountId, attemptedAt} = attempt;
+    const expected = {key, attemptId, operationId, destinationId, sourceRevision, providerKind, providerAccountId, attemptedAt};
+    validateAttempt(expected);
+    parseInstant(observedAt);
+    return this.observeAttempt(context, attemptId, {outcome: 'failed', observedAt}, expected);
+  }
+
+  private async observeAttempt(context: RuntimeContext, attemptId: string, observation: DeliveryObservation,
+    expectedNoSend?: DeliveryAttemptStart): Promise<boolean> {
     const ctx = snapshotNotificationContext(context);
     const snapshot = {...observation}; identifier(attemptId);
+    const retryable = (record: DeliveryRecord, expected: DeliveryAttemptStart) =>
+      !record.providerMessageId && (record.outcome === 'attempting' || record.outcome === 'failed') &&
+      Object.entries(expected).every(([field, value]) => record[field as keyof DeliveryAttemptStart] === value);
     await this.check(ctx, 'write');
-    await this.coordinator().run(this.attemptMutationKey(ctx, attemptId), async () => {
+    return this.coordinator().run(this.attemptMutationKey(ctx, attemptId), async () => {
       await this.check(ctx, 'write');
       const current = await this.one(ctx, attemptId);
+      if (expectedNoSend) {
+        if (!current || !retryable(current, expectedNoSend)) return false;
+        if (current.outcome === 'failed') return true;
+      }
       if (!current || current.attemptId !== attemptId) throw new Error('Delivery attempt unavailable');
       const next = advanceDelivery(current, snapshot);
       const save = async (): Promise<void> => {
@@ -149,13 +169,22 @@ export class GraphDeliveryHistory extends NotificationModelProvider implements D
         await DeliveryAttempt.update({state: next.outcome,
           ...(next.observedAt ? {receiptObservedAt: parseInstant(next.observedAt)} : {}),
           ...(next.providerMessageId ? {providerReceiptId: next.providerMessageId} : {}),
-        }).where(p => this.scope(p, ctx).and(p.equals({id: attemptId})).and(p.operationId.equals(current.operationId)))
+        }).where(p => {
+          const attempt = this.scope(p, ctx).and(p.equals({id: attemptId})).and(p.operationId.equals(current.operationId));
+          return expectedNoSend ? attempt.and(p.state.equals(current.outcome)) : attempt;
+        })
           .exec(this.binding.dataset);
       };
       const providerMessageId = next.providerMessageId;
       if (!providerMessageId) {
         await save();
-        return;
+        if (expectedNoSend) {
+          // A resolved graph update may have matched no rows. Keep the in-process proof until the transition is confirmed.
+          const saved = await this.one(ctx, attemptId);
+          if (saved && !retryable(saved, expectedNoSend)) return false;
+          if (saved?.outcome !== 'failed') throw new Error('Delivery no-send persistence unconfirmed');
+        }
+        return true;
       }
       // Other attempts can progress independently. Writers claiming the same
       // provider receipt must prove ownership under the same narrower lock.
@@ -170,6 +199,7 @@ export class GraphDeliveryHistory extends NotificationModelProvider implements D
         if (owners.some(owner => owner.attemptId !== current.attemptId) || owners.length > 1) throw new Error('Delivery provider identifier already bound');
         await save();
       });
+      return true;
     });
   }
 }

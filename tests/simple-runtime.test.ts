@@ -193,6 +193,25 @@ describe('simple notification runtime', () => {
     eligible = true; history.begin = begin;
     expect(await f.dispatcher.dispatch(ctx, input)).toMatchObject({outcome: 'accepted'}); expect(f.deliver).toHaveBeenCalledOnce();
   });
+  it('consumes a prior no-send retry even if the next provider rejection is saved without acknowledgment', async () => {
+    let projections = 0;
+    const rejection = vi.fn(async () => { throw new ChannelRejectedError('fixture-provider', 400, false); });
+    const f = fixture({
+      current: async (_ctx, value) => ++projections === 2 ? null : value,
+      deliver: rejection,
+    });
+    expect(await f.dispatcher.dispatch(ctx, input)).toMatchObject({outcome: 'failed'});
+    expect(rejection).not.toHaveBeenCalled();
+    const observed = f.history.observe.bind(f.history);
+    vi.spyOn(f.history, 'observe').mockImplementationOnce(async (...args) => {
+      await observed(...args);
+      throw new Error('Synthetic receipt write acknowledgment lost');
+    });
+    await expect(f.dispatcher.dispatch(ctx, input)).rejects.toThrow('acknowledgment lost');
+    expect(await f.history.read(ctx, deliveryKey(input))).toMatchObject([{outcome: 'failed'}, {outcome: 'failed'}]);
+    expect(await f.dispatcher.dispatch(ctx, input)).toMatchObject({reason: 'already-recorded'});
+    expect(rejection).toHaveBeenCalledOnce();
+  });
   it('uses only actual provider backoff with explicit retry policy; unknown sends remain uncertain', async () => {
     let time = Date.parse(now), sends = 0;
     const f = fixture({clock: () => new Date(time), providerRetry: {maxAttempts: 2}, deliver: async () => {
